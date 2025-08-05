@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visor de Ubicaciones Industriales</title>
+
+    <!-- CSS de Leaflet desde un CDN -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+     crossorigin=""/>
+
+    <!-- Nuestro CSS personalizado -->
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <h1>Mapa de Ubicaciones Industriales en Tlaxcala</h1>
+
+    <div class="container">
+        <!-- El contenedor del mapa -->
+        <div id="map"></div>
+
+        <!-- El contenedor para la información del lugar seleccionado -->
+        <div id="info">
+            <h2>Información del Lugar</h2>
+            <p>Haz clic en un marcador para ver los detalles.</p>
+        </div>
+    </div>
+
+    <!-- JavaScript de Leaflet desde un CDN -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+     crossorigin=""></script>
+
+    <!-- Nuestro JavaScript personalizado -->
+    <script src="script.js"></script>
+</body>
+</html>
