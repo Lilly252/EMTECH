@@ -1,0 +1,327 @@
+---
+title: "Proyecto Final: Análisis Econométrico del Mercado de Gas Natural"
+subtitle: "Aplicación de Modelos Lineales, Pruebas de Hipótesis y Simulación de Negocios"
+output:
+  html_document:
+    toc: true
+    theme: flatly
+    highlight: tango
+---
+
+# 1. INTRODUCCIÓN Y PREPARACIÓN
+
+El objetivo de este proyecto es modelar el consumo anual de gas natural en función de la ubicación geográfica y el giro industrial de los clientes. Se aplicarán técnicas econométricas para validar supuestos y se generarán herramientas de inteligencia de negocios para la toma de decisiones.
+
+### 1.1 Carga de Librerías Especializadas
+
+Cargamos el arsenal estadístico necesario para el análisis.
+
+```{r setup, message=FALSE, warning=FALSE}
+# Gestión de datos y gráficos
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+
+# Librerías de Econometría y Estadística
+library(lmtest)   # Pruebas de heterocedasticidad (Breusch-Pagan)
+library(car)      # Pruebas de hipótesis lineales, VIF y Outliers
+library(tseries)  # Series de tiempo y pruebas adicionales
+library(sandwhich)# Estimadores robustos
+
+# Carga de la Base de Datos
+# Se asume que el archivo ya fue pre-procesado manualmente, pero aplicaremos filtros de seguridad.
+datos <- read_csv("DATOS.xlsx - Hoja1.csv", show_col_types = FALSE)
+
+# Renombramos columnas para facilitar la manipulación en el código
+colnames(datos) <- c("CLIENTE", "CONSUMO", "ESTADO", "MUNICIPIO", "GIRO")
+```
+
+# 2. LIMPIEZA Y TRATAMIENTO DE DATOS (Data Wrangling)
+
+Aunque la base viene corregida, aplicamos funciones de limpieza para garantizar la integridad matemática del modelo (eliminando espacios "invisibles" que R detecta como categorías diferentes).
+
+```{r}
+datos_limpios <- datos %>%
+  # 1. Estandarización de cadenas de texto (Mayúsculas y sin espacios laterales)
+  mutate(
+    ESTADO = toupper(trimws(ESTADO)),
+    MUNICIPIO = toupper(trimws(MUNICIPIO)),
+    GIRO = toupper(trimws(GIRO))
+  ) %>%
+  # 2. Corrección de inconsistencias semánticas (Typos históricos)
+  mutate(ESTADO = case_when(
+    ESTADO == "PUBLA" ~ "PUEBLA",
+    TRUE ~ ESTADO
+  )) %>%
+  mutate(GIRO = case_when(
+    GIRO == "QUÍMICA" ~ "QUIMICA",
+    GIRO == "HOTELES" ~ "HOTEL",
+    GIRO == "CLUB SOCIAL Y DEPORTIVO" ~ "CLUB DEPORTIVO",
+    TRUE ~ GIRO
+  )) %>%
+  # 3. Filtrado de datos no válidos (Consumos nulos o negativos)
+  filter(!is.na(CONSUMO) & CONSUMO > 0)
+
+# Verificación de la calidad de los datos
+cat("Total de Observaciones Válidas:", nrow(datos_limpios), "\n")
+cat("Estados en la muestra:", unique(datos_limpios$ESTADO), "\n")
+```
+
+# 3. ANÁLISIS EXPLORATORIO (EDA)
+
+Antes de modelar, visualizamos la distribución de la variable dependiente (CONSUMO) para detectar patrones y valores atípicos.
+
+```{r}
+# Identificamos los Municipios con mayor actividad (Top 10)
+top_mun <- names(sort(table(datos_limpios$MUNICIPIO), decreasing = TRUE)[1:10])
+datos_top <- datos_limpios %>% filter(MUNICIPIO %in% top_mun)
+
+# Visualización de Cajas y Bigotes (Boxplot) con Escala Logarítmica
+# La escala logarítmica se utiliza para controlar la alta varianza entre clientes pequeños y grandes industrias.
+ggplot(datos_top, aes(x = reorder(MUNICIPIO, -CONSUMO), y = CONSUMO, fill = MUNICIPIO)) +
+  geom_boxplot(outlier.colour = "red", outlier.shape = 8) +
+  scale_y_log10() +
+  labs(title = "Distribución del Consumo de Gas por Municipio (Top 10)",
+       subtitle = "Nota: Se utiliza escala logarítmica debido a la dispersión de los datos.",
+       x = "Municipio", y = "Log(Consumo Anual)") +
+  theme_minimal() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+# 4. CONSTRUCCIÓN Y SELECCIÓN DEL MODELO (Model Selection)
+
+Probamos dos hipótesis estructurales: ¿El consumo se explica mejor por el Estado (macro) o por el Municipio (micro)? Utilizamos el Criterio de Información de Akaike (AIC) para decidir.
+
+```{r}
+# Modelo A: Explicado por Giro y Estado
+modelo_estado <- lm(CONSUMO ~ GIRO + ESTADO, data = datos_limpios)
+
+# Modelo B: Explicado por Giro y Municipio
+modelo_municipio <- lm(CONSUMO ~ GIRO + MUNICIPIO, data = datos_limpios)
+
+# Comparación de AIC (Menor AIC indica mejor ajuste penalizando la complejidad)
+aic_est <- AIC(modelo_estado)
+aic_mun <- AIC(modelo_municipio)
+
+cat("AIC Modelo Estado:   ", aic_est, "\n")
+cat("AIC Modelo Municipio:", aic_mun, "\n")
+
+if(aic_mun < aic_est) {
+  modelo_final <- modelo_municipio
+  cat(">>> DECISIÓN: Se selecciona el modelo por MUNICIPIO por tener mayor poder explicativo.")
+} else {
+  modelo_final <- modelo_estado
+  cat(">>> DECISIÓN: Se selecciona el modelo por ESTADO por parsimonia.")
+}
+```
+
+# 5. BATERÍA DE PRUEBAS DE HIPÓTESIS Y SUPUESTOS (Econometría)
+
+Aplicamos todas las pruebas vistas en clase para validar la robustez de nuestros estimadores.
+
+## 5.1 Prueba de Normalidad de los Residuos (Shapiro-Wilk)
+
+$H_0$: Los residuos siguen una distribución normal.
+$H_1$: Los residuos NO siguen una distribución normal.
+
+```{r}
+residuos <- residuals(modelo_final)
+if(length(residuos) < 5000) {
+  shapiro <- shapiro.test(residuos)
+  print(shapiro)
+  if(shapiro$p.value < 0.05) {
+    cat("INTERPRETACIÓN: Se rechaza H0. Los residuos no son normales. Esto es esperado en variables de consumo energético con alta varianza.\n")
+  }
+}
+```
+
+## 5.2 Prueba de Homocedasticidad (Breusch-Pagan)
+
+$H_0$: La varianza de los errores es constante (Homocedasticidad).
+$H_1$: La varianza cambia con las observaciones (Heterocedasticidad).
+
+```{r}
+bp_test <- bptest(modelo_final)
+print(bp_test)
+cat("INTERPRETACIÓN: Si p-value < 0.05, existe heterocedasticidad. En tal caso, se recomienda usar errores estándar robustos.\n")
+```
+
+## 5.3 Prueba de Especificación (Ramsey RESET)
+
+$H_0$: El modelo está correctamente especificado (linealidad).
+$H_1$: Faltan variables o formas funcionales no lineales.
+
+```{r}
+reset <- resettest(modelo_final, power = 2:3, type = "regressor")
+print(reset)
+```
+
+## 5.4 Prueba de Multicolinealidad (VIF)
+
+Verificamos si las variables explicativas están correlacionadas entre sí.
+
+```{r}
+# Nota: Puede fallar si hay colinealidad perfecta (Aliased coefficients)
+vif_val <- try(vif(modelo_final), silent=TRUE)
+if(!inherits(vif_val, "try-error")) {
+  print(vif_val)
+} else {
+  cat("ADVERTENCIA: Se detectó colinealidad perfecta (posiblemente por categorías con 1 sola observación). VIF no calculado.\n")
+}
+```
+
+## 5.5 Análisis de Varianza (ANOVA) para Agrupamiento
+
+Probamos estadísticamente si es válido agrupar los giros pequeños en una categoría "OTROS" para simplificar el modelo sin perder información.
+
+```{r}
+# 1. Identificamos el Top 10 de Giros
+top_giros <- names(sort(table(datos_limpios$GIRO), decreasing = TRUE)[1:10])
+
+# 2. Creamos la variable agrupada
+datos_limpios <- datos_limpios %>%
+  mutate(GIRO_AGRUPADO = ifelse(GIRO %in% top_giros, GIRO, "OTROS"))
+
+# 3. Ajustamos el modelo simplificado
+modelo_agrupado <- lm(CONSUMO ~ MUNICIPIO + GIRO_AGRUPADO, data = datos_limpios)
+
+# 4. Prueba F Parcial (ANOVA)
+anova_result <- anova(modelo_agrupado, modelo_final)
+print(anova_result)
+cat("INTERPRETACIÓN: Si Pr(>F) > 0.05, no hay diferencia significativa entre modelos. Por tanto, el agrupamiento es estadísticamente válido y preferible por simplicidad.\n")
+```
+
+## 5.6 Prueba T para Diferencia de Medias (Geográfica)
+
+¿Existe una diferencia significativa de consumo entre la Capital (Puebla/Tlaxcala) y el resto de los municipios?
+
+```{r}
+datos_limpios$ZONA <- ifelse(datos_limpios$MUNICIPIO %in% c("PUEBLA", "TLAXCALA"), "Zona Capital", "Zona Interior")
+t_test <- t.test(CONSUMO ~ ZONA, data = datos_limpios)
+print(t_test)
+```
+
+# 6. ANÁLISIS DE INFLUENCIA Y VALORES ATÍPICOS
+
+Utilizamos la Distancia de Cook para detectar qué empresas tienen un comportamiento tan inusual que "jalan" el modelo hacia ellas.
+
+```{r}
+cooksd <- cooks.distance(modelo_final)
+# Regla de dedo: Umbral = 4 * media
+umbral <- 4 * mean(cooksd, na.rm = TRUE)
+
+plot(cooksd, pch="*", cex=2, main="Análisis de Influencia (Distancia de Cook)", ylab="Distancia de Cook")
+abline(h = umbral, col="red")
+
+# Identificamos a los "Gigantes" (Top 3)
+top_influential <- as.numeric(names(sort(cooksd, decreasing = TRUE)[1:3]))
+cat(">>> ALERTAS: Las 3 empresas con mayor influencia en el modelo son:\n")
+print(datos_limpios[top_influential, c("CLIENTE", "MUNICIPIO", "GIRO", "CONSUMO")])
+```
+
+# 7. INTELIGENCIA DE NEGOCIOS Y SIMULACIÓN
+
+Transformamos las matemáticas en dinero. Utilizamos el modelo para predecir oportunidades comerciales.
+
+## Escenario 1: "El Mapa del Tesoro" (Identificación de Nichos)
+
+Identificamos qué combinaciones de Giro + Municipio tienen el mayor consumo esperado promedio. Aquí es donde deben enfocarse los vendedores.
+
+```{r}
+# Generamos una matriz con todas las combinaciones posibles
+grid_mercado <- expand.grid(
+  GIRO = top_giros,
+  MUNICIPIO = top_mun
+)
+
+# Ajuste técnico (si el modelo final usó Estado)
+if("ESTADO" %in% names(coef(modelo_final))) {
+  grid_mercado$ESTADO <- datos_limpios$ESTADO[match(grid_mercado$MUNICIPIO, datos_limpios$MUNICIPIO)]
+}
+
+# Predicción del modelo
+grid_mercado$Consumo_Estimado <- predict(modelo_final, grid_mercado)
+
+# Ranking
+mapa_tesoro <- grid_mercado %>%
+  arrange(desc(Consumo_Estimado)) %>%
+  head(10)
+
+kable(mapa_tesoro, caption = "TOP 10 Nichos de Mercado con Mayor Potencial")
+```
+
+## Escenario 2: "El Semáforo de Clientes" (Detección de Fugas)
+
+Comparamos el consumo real vs. el consumo predicho por el modelo para cada cliente.
+
+ROJO (Oportunidad): El cliente consume mucho menos de lo que el modelo predice. (¿Nos compra a la competencia? ¿Tiene fugas? ¿Podemos venderle más?)
+VERDE (Estrella): El cliente consume mucho más de lo esperado. (Cliente VIP, hay que retenerlo).
+
+```{r}
+datos_semaforo <- datos_limpios %>%
+  mutate(Prediccion = predict(modelo_final, .)) %>%
+  mutate(Diferencia = CONSUMO - Prediccion) %>%
+  mutate(Estatus = case_when(
+    Diferencia > 100000 ~ "CLIENTE ESTRELLA (Cuidar)",
+    Diferencia < -50000 ~ "ALERTA: CONSUMO BAJO (Investigar)",
+    TRUE ~ "CONSUMO NORMAL"
+  ))
+
+# Visualización del Semáforo
+ggplot(datos_semaforo, aes(x = Prediccion, y = CONSUMO, color = Estatus)) +
+  geom_point(alpha = 0.7, size = 2) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "black") +
+  scale_color_manual(values = c("CONSUMO NORMAL" = "gray", "CLIENTE ESTRELLA (Cuidar)" = "green", "ALERTA: CONSUMO BAJO (Investigar)" = "red")) +
+  labs(title = "Matriz de Oportunidades Comerciales",
+       subtitle = "Análisis de Residuales para detección de potencial de venta",
+       x = "Consumo Esperado (Modelo)", y = "Consumo Real") +
+  theme_minimal()
+```
+
+## Escenario 3: "La Bola de Cristal" (Simulador de Prospectos)
+
+Supongamos que mañana llegan 3 nuevos clientes potenciales. ¿Cuánto estimamos venderles?
+
+Caso A: Un HOTEL en PUEBLA.
+Caso B: Una planta AUTOMOTRIZ en CUAUTLANCINGO.
+Caso C: Una fábrica de CERÁMICA en TETLA.
+
+```{r}
+# Definición de los prospectos hipotéticos
+nuevos_prospectos <- data.frame(
+  PROSPECTO = c("A. Nuevo Hotel (Puebla)", "B. Nueva Automotriz (Cuautlancingo)", "C. Nueva Cerámica (Tetla)"),
+  GIRO = c("HOTEL", "AUTOMOTRIZ", "CERAMICA"),
+  MUNICIPIO = c("PUEBLA", "CUAUTLANCINGO", "TETLA DE SOLIDARIDAD")
+)
+
+# Ajuste técnico automático de variables
+if("ESTADO" %in% names(coef(modelo_final))) {
+  nuevos_prospectos$ESTADO <- datos_limpios$ESTADO[match(nuevos_prospectos$MUNICIPIO, datos_limpios$MUNICIPIO)]
+}
+
+# Predicción con Intervalo de Confianza del 80%
+# (Usamos 'prediction' para predecir un valor individual futuro, no el promedio)
+predicciones <- predict(modelo_final, nuevos_prospectos, interval = "prediction", level = 0.80)
+
+# Tabla Final de Resultados
+resultados_sim <- cbind(nuevos_prospectos[,c("PROSPECTO")],
+                        Venta_Estimada = round(predicciones[,"fit"], 0),
+                        Minimo_Probable = round(predicciones[,"lwr"], 0),
+                        Maximo_Probable = round(predicciones[,"upr"], 0))
+
+colnames(resultados_sim)[1] <- "Escenario"
+kable(resultados_sim, caption = "Pronóstico de Ventas Nuevas (Simulación)")
+
+# Gráfico de Barras con Intervalos de Error
+ggplot(data.frame(resultados_sim), aes(x = Escenario, y = Venta_Estimada, fill = Escenario)) +
+  geom_col(alpha = 0.8) +
+  geom_errorbar(aes(ymin = Minimo_Probable, ymax = Maximo_Probable), width = 0.2, size = 1) +
+  geom_text(aes(label = Venta_Estimada), vjust = -0.5) +
+  labs(title = "Potencial de Venta por Prospecto",
+       subtitle = "Barras: Venta estimada. Líneas: Rango de incertidumbre (80%).",
+       y = "Consumo Anual Estimado", x = "") +
+  theme_minimal() +
+  theme(legend.position = "none") +
+  coord_flip()
+```
