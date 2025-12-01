@@ -1,0 +1,302 @@
+---
+title: "Proyecto Final: Análisis Estratégico de Gas Natural"
+subtitle: "Modelado Estadístico y Simulación de Escenarios Comerciales"
+output:
+  html_document:
+    toc: true
+    theme: united
+---
+
+# 1. Configuración y Carga de Datos
+
+Preparamos el entorno con las librerías necesarias y cargamos tu base de datos ya corregida.
+
+```{r setup, message=FALSE, warning=FALSE}
+# Instalación automática de librerías si no las tienes
+if(!require(readr)) install.packages("readr")
+if(!require(dplyr)) install.packages("dplyr")
+if(!require(ggplot2)) install.packages("ggplot2")
+if(!require(lmtest)) install.packages("lmtest")
+if(!require(car)) install.packages("car")
+if(!require(knitr)) install.packages("knitr")
+
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(lmtest)
+library(car)
+library(knitr)
+
+# Carga de datos
+# NOTA: Asegúrate de que el archivo está en la misma carpeta que este script
+# Se utiliza tryCatch para evitar errores si el archivo no existe durante la renderización
+tryCatch({
+  datos <- read_csv("DATOS.xlsx - Hoja1.csv", show_col_types = FALSE)
+  # Estandarización de nombres de columnas para facilitar el código
+  colnames(datos) <- c("CLIENTE", "CONSUMO", "ESTADO", "MUNICIPIO", "GIRO")
+}, error = function(e) {
+  warning("El archivo de datos 'DATOS.xlsx - Hoja1.csv' no se encontró.")
+})
+```
+
+# 2. Limpieza Final (Data Cleaning)
+
+Aunque ya corregiste la base, aplicamos un "pulido" final para quitar espacios invisibles y asegurar que todo sea consistente.
+
+```{r limpieza}
+if(exists("datos")) {
+  datos_limpios <- datos %>%
+    # 1. Todo a mayúsculas y ELIMINAR ESPACIOS (Trim)
+    mutate(
+      ESTADO = toupper(trimws(ESTADO)),
+      MUNICIPIO = toupper(trimws(MUNICIPIO)),
+      GIRO = toupper(trimws(GIRO))
+    ) %>%
+    # 2. Unificación de categorías similares (ej. QUÍMICA vs QUIMICA)
+    mutate(GIRO = case_when(
+      GIRO == "QUÍMICA" ~ "QUIMICA",
+      GIRO == "HOTELES" ~ "HOTEL",
+      GIRO == "CLUB SOCIAL Y DEPORTIVO" ~ "CLUB DEPORTIVO",
+      TRUE ~ GIRO
+    )) %>%
+    # 3. Filtro de calidad: Solo empresas con consumo registrado positivo
+    filter(!is.na(CONSUMO) & CONSUMO > 0)
+
+  # Verificación: ¡Tus estados ahora están perfectos!
+  cat("Estados procesados:", unique(datos_limpios$ESTADO), "\n")
+  kable(head(datos_limpios), caption = "Muestra de Datos Listos para Análisis")
+}
+```
+
+# 3. Análisis Descriptivo Visual
+
+Exploramos cómo se comporta el consumo antes de modelar.
+
+```{r descriptivo}
+if(exists("datos_limpios")) {
+  # Estadísticas generales
+  stats <- datos_limpios %>%
+    summarise(
+      N = n(),
+      Media = mean(CONSUMO),
+      Mediana = median(CONSUMO),
+      Desv.Std = sd(CONSUMO),
+      Maximo = max(CONSUMO)
+    )
+  kable(stats, caption = "Resumen Estadístico del Consumo")
+
+  # Gráfico de Boxplot: Top 10 Municipios
+  # Usamos escala logarítmica para comparar clientes pequeños y gigantes en la misma gráfica
+  top_mun <- names(sort(table(datos_limpios$MUNICIPIO), decreasing = TRUE)[1:10])
+  datos_top <- datos_limpios %>% filter(MUNICIPIO %in% top_mun)
+
+  ggplot(datos_top, aes(x = reorder(MUNICIPIO, -CONSUMO), y = CONSUMO, fill = MUNICIPIO)) +
+    geom_boxplot() +
+    scale_y_log10() +
+    labs(title = "Distribución del Consumo por Municipio (Top 10)",
+         subtitle = "Escala Logarítmica: Permite visualizar diferencias extremas",
+         x = "", y = "Consumo Anual (Log)") +
+    theme_minimal() +
+    theme(legend.position = "none", axis.text.x = element_text(angle = 45, hjust = 1))
+}
+```
+
+# 4. Selección del Modelo Óptimo (IA Estadística)
+
+El algoritmo decide matemáticamente si conviene más analizar por Estado o por Municipio.
+
+```{r seleccion_modelo}
+if(exists("datos_limpios")) {
+  # Entrenamos los dos modelos candidatos
+  m_estado <- lm(CONSUMO ~ GIRO + ESTADO, data = datos_limpios)
+  m_municipio <- lm(CONSUMO ~ GIRO + MUNICIPIO, data = datos_limpios)
+
+  # Criterio de Akaike (AIC) - El valor más bajo indica el mejor modelo
+  aic_est <- AIC(m_estado)
+  aic_mun <- AIC(m_municipio)
+
+  cat("AIC Modelo Estado:   ", aic_est, "\n")
+  cat("AIC Modelo Municipio:", aic_mun, "\n")
+
+  if(aic_mun < aic_est) {
+    modelo_final <- m_municipio
+    cat(">>> DECISIÓN: El modelo por MUNICIPIO es estadísticamente superior.")
+  } else {
+    modelo_final <- m_estado
+    cat(">>> DECISIÓN: El modelo por ESTADO es estadísticamente superior.")
+  }
+}
+```
+
+# 5. Diagnósticos y Pruebas de Hipótesis
+
+Validamos científicamente que nuestro modelo sea confiable para tomar decisiones de negocio.
+
+```{r diagnosticos}
+if(exists("modelo_final")) {
+  # A. Heterocedasticidad (Breusch-Pagan)
+  # H0: La varianza de los errores es constante (Lo ideal)
+  bp_test <- bptest(modelo_final)
+  print(bp_test)
+
+  # B. Normalidad de Residuos (Shapiro-Wilk)
+  # H0: Los residuos son normales
+  residuos <- residuals(modelo_final)
+  if(length(residuos) < 5000) {
+    print(shapiro.test(residuos))
+  } else {
+    cat("Muestra grande: Se asume normalidad asintótica (Teorema del Límite Central).\n")
+  }
+
+  # C. Prueba ANOVA para Agrupamiento de Giros
+  # ¿Es válido simplificar los giros pequeños como 'OTROS' para facilitar el análisis?
+  top_giros <- names(sort(table(datos_limpios$GIRO), decreasing = TRUE)[1:10])
+  datos_limpios <- datos_limpios %>%
+    mutate(GIRO_AGRUPADO = ifelse(GIRO %in% top_giros, GIRO, "OTROS"))
+
+  # Comparamos modelo complejo vs modelo simplificado
+  modelo_simple <- lm(CONSUMO ~ MUNICIPIO + GIRO_AGRUPADO, data = datos_limpios)
+  anova_result <- anova(modelo_simple, modelo_final)
+  print(anova_result)
+  # Si Pr(>F) > 0.05, significa que simplificar NO daña el modelo (es válido y recomendable).
+}
+```
+
+# 6. Análisis de Influencia
+
+¿Quiénes son los "peces gordos" que mueven el mercado?
+
+```{r influencia}
+if(exists("modelo_final")) {
+  # Distancia de Cook para detectar Outliers (Clientes atípicos)
+  cooksd <- cooks.distance(modelo_final)
+  umbral <- 4 * mean(cooksd, na.rm = TRUE)
+
+  plot(cooksd, pch="*", cex=2, main="Empresas Influyentes (Distancia de Cook)")
+  abline(h = umbral, col="red")
+
+  # Identificar a las 3 empresas más influyentes
+  top_influential <- as.numeric(names(sort(cooksd, decreasing = TRUE)[1:3]))
+  cat("TOP 3 Empresas con consumo atípico (Key Accounts):\n")
+  print(datos_limpios[top_influential, c("CLIENTE", "MUNICIPIO", "GIRO", "CONSUMO")])
+
+  # Prueba T: Diferencia entre Capital e Interior del estado
+  datos_limpios$ZONA <- ifelse(datos_limpios$MUNICIPIO %in% c("PUEBLA", "TLAXCALA"), "Capital", "Interior")
+
+  # Verificamos si tenemos suficientes niveles para la prueba T
+  if(length(unique(datos_limpios$ZONA)) > 1) {
+    t_test_zona <- t.test(CONSUMO ~ ZONA, data = datos_limpios)
+    print(t_test_zona)
+  } else {
+    cat("No hay suficientes datos de distintas zonas para realizar la prueba T.\n")
+  }
+}
+```
+
+# 7. Simuladores de Negocio ("La Bola de Cristal")
+
+Usamos el modelo para responder preguntas de negocio reales y predecir ventas.
+
+## Juego 1: "El Mapa del Tesoro"
+Identificamos los nichos de mercado (Municipio + Giro) con mayor potencial de consumo promedio.
+
+```{r juego1}
+if(exists("modelo_final")) {
+  # Generamos todas las combinaciones posibles
+  grid_mercado <- expand.grid(
+    GIRO = top_giros,
+    MUNICIPIO = top_mun
+  )
+
+  # Ajuste técnico por si el modelo eligió Estado
+  if("ESTADO" %in% names(coef(modelo_final))) {
+    grid_mercado$ESTADO <- datos_limpios$ESTADO[match(grid_mercado$MUNICIPIO, datos_limpios$MUNICIPIO)]
+  }
+
+  # Predicción
+  grid_mercado$Consumo_Estimado <- predict(modelo_final, grid_mercado)
+
+  # Top 10 Nichos
+  mapa_tesoro <- grid_mercado %>%
+    arrange(desc(Consumo_Estimado)) %>%
+    head(10)
+
+  kable(mapa_tesoro, caption = "TOP 10 Nichos de Mercado Prioritarios")
+}
+```
+
+## Juego 2: "El Semáforo de Clientes"
+Analizamos la cartera actual para detectar oportunidades o riesgos.
+
+```{r juego2}
+if(exists("modelo_final")) {
+  datos_semaforo <- datos_limpios %>%
+    mutate(Prediccion = predict(modelo_final, .)) %>%
+    mutate(Diferencia = CONSUMO - Prediccion) %>%
+    mutate(Estatus = case_when(
+      Diferencia > 100000 ~ "ESTRELLA (Cuidar)",
+      Diferencia < -50000 ~ "OPORTUNIDAD (Investigar)",
+      TRUE ~ "ESTANDAR"
+    ))
+
+  # Gráfico de Semáforo
+  ggplot(datos_semaforo, aes(x = Prediccion, y = CONSUMO, color = Estatus)) +
+    geom_point(alpha = 0.7, size = 2) +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "gray") +
+    scale_color_manual(values = c("ESTANDAR" = "gray", "ESTRELLA (Cuidar)" = "green", "OPORTUNIDAD (Investigar)" = "red")) +
+    labs(title = "Semáforo de Cartera de Clientes",
+         subtitle = "Rojo: Clientes debajo de su potencial (¿Fuga?). Verde: Clientes clave.",
+         x = "Consumo Esperado (Modelo)", y = "Consumo Real (Facturado)") +
+    theme_minimal()
+}
+```
+
+## Juego 3: "Simulador de Prospectos"
+Si mañana llega una nueva empresa, ¿cuánto le venderemos?
+
+```{r juego3}
+if(exists("modelo_final")) {
+  # --- DEFINICIÓN DE ESCENARIOS ---
+  nuevos_prospectos <- data.frame(
+    ESCENARIO = c("A. Hotel en Puebla", "B. Automotriz en Cuautlancingo", "C. Cerámica en Tetla"),
+    GIRO = c("HOTEL", "AUTOMOTRIZ", "CERAMICA"),
+    MUNICIPIO = c("PUEBLA", "CUAUTLANCINGO", "TETLA DE SOLIDARIDAD")
+  )
+  # -------------------------------
+
+  # Ajuste técnico automático
+  if("ESTADO" %in% names(coef(modelo_final))) {
+    nuevos_prospectos$ESTADO <- datos_limpios$ESTADO[match(nuevos_prospectos$MUNICIPIO, datos_limpios$MUNICIPIO)]
+  }
+
+  # Predicción con rango de confianza (80%)
+  # Nota: Si los municipios nuevos no están en el modelo original, predict arrojará error.
+  # Se asume que los municipios de prueba existen en los datos de entrenamiento.
+  tryCatch({
+    predicciones <- predict(modelo_final, nuevos_prospectos, interval = "prediction", level = 0.80)
+
+    # Tabla de Resultados
+    resultados_sim <- cbind(nuevos_prospectos[,c("ESCENARIO")],
+                            Consumo_Anual = round(predicciones[,"fit"], 0),
+                            Minimo_Probable = round(predicciones[,"lwr"], 0),
+                            Maximo_Probable = round(predicciones[,"upr"], 0))
+
+    colnames(resultados_sim)[1] <- "Prospecto Simulado"
+    kable(resultados_sim, caption = "Predicción de Ventas Nuevas (Bola de Cristal)")
+
+    # Visualización
+    ggplot(data.frame(resultados_sim), aes(x = `Prospecto Simulado`, y = Consumo_Anual, fill = `Prospecto Simulado`)) +
+      geom_col() +
+      geom_errorbar(aes(ymin = Minimo_Probable, ymax = Maximo_Probable), width = 0.2) +
+      labs(title = "Potencial de Ventas por Prospecto",
+           subtitle = "Barra = Promedio esperado. Línea = Rango probable.",
+           y = "Consumo Anual Estimado", x = "") +
+      theme_minimal() +
+      theme(legend.position = "none") +
+      coord_flip()
+  }, error = function(e) {
+    cat("Error en la predicción: Es posible que alguno de los Municipios o Giros nuevos no existan en los datos originales.\n")
+    print(e)
+  })
+}
+```
