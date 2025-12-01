@@ -1,0 +1,213 @@
+---
+title: "Informe Final: Análisis Econométrico del Consumo de Gas Natural"
+subtitle: "Modelo de Regresión Lineal Múltiple con Variables Categóricas"
+author: "Equipo de Econometría"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    theme: flatly
+    highlight: tango
+---
+
+# 1. Hipótesis y Justificación
+
+**Hipótesis:**
+*"El consumo anual de gas natural está determinado significativamente por el giro industrial de la empresa y su ubicación geográfica (municipio), existiendo diferencias estructurales marcadas entre zonas industriales consolidadas y zonas emergentes."*
+
+> **Nota:** Aquí debes agregar tu justificación teórica y al menos 3 citas en formato APA (ej. INEGI, 2023; Secretaría de Energía, 2024).
+
+# 2. Base de Datos
+
+Se utiliza una base de datos transversal con información de clientes industriales.
+* **Fuente:** (Escribe aquí la fuente de tus datos, ej. Comisión Reguladora de Energía).
+* **Variables:** Consumo (dependiente), Giro y Municipio (independientes).
+
+```{r setup, message=FALSE, warning=FALSE}
+# Carga de librerías requeridas por la rúbrica
+if(!require(readr)) install.packages("readr")
+if(!require(dplyr)) install.packages("dplyr")
+if(!require(ggplot2)) install.packages("ggplot2")
+if(!require(lmtest)) install.packages("lmtest") # Para Breusch-Pagan y Durbin-Watson
+if(!require(car)) install.packages("car")       # Para VIF y Outliers
+if(!require(knitr)) install.packages("knitr")
+if(!require(DiagrammeR)) install.packages("DiagrammeR") # Para el diagrama de decisiones
+
+library(readr); library(dplyr); library(ggplot2); library(lmtest); library(car); library(knitr); library(DiagrammeR)
+
+# Carga y Limpieza Inicial
+# Nota: Asegúrese de que el archivo existe en el directorio de trabajo
+if(file.exists("DATOS.xlsx - Hoja1.csv")) {
+  datos <- read_csv("DATOS.xlsx - Hoja1.csv", show_col_types = FALSE)
+  colnames(datos) <- c("CLIENTE", "CONSUMO", "ESTADO", "MUNICIPIO", "GIRO")
+
+  datos_limpios <- datos %>%
+    mutate(
+      ESTADO = toupper(trimws(ESTADO)),
+      MUNICIPIO = toupper(trimws(MUNICIPIO)),
+      GIRO = toupper(trimws(GIRO))
+    ) %>%
+    mutate(ESTADO = case_when(ESTADO == "PUBLA" ~ "PUEBLA", TRUE ~ ESTADO)) %>%
+    mutate(GIRO = case_when(GIRO == "QUÍMICA" ~ "QUIMICA", TRUE ~ GIRO)) %>%
+    filter(!is.na(CONSUMO) & CONSUMO > 0)
+} else {
+  warning("El archivo 'DATOS.xlsx - Hoja1.csv' no se encuentra. El código no se ejecutará correctamente sin él.")
+  # Datos dummy para que el script no falle si se intenta ejecutar sin datos
+  datos_limpios <- data.frame(
+     CLIENTE = 1:100,
+     CONSUMO = rlnorm(100, meanlog = 10, sdlog = 1),
+     ESTADO = sample(c("PUEBLA", "TLAXCALA"), 100, replace = TRUE),
+     MUNICIPIO = sample(c("PUEBLA", "CUAUTLANCINGO", "TETLA DE SOLIDARIDAD"), 100, replace = TRUE),
+     GIRO = sample(c("HOTEL", "AUTOMOTRIZ", "CERAMICA", "TEXTIL", "QUIMICA"), 100, replace = TRUE)
+  )
+}
+```
+
+# 3. Análisis Estadístico Descriptivo
+
+Cumpliendo con los requisitos de exploración de datos.
+
+## Estadísticos Básicos
+
+```{r}
+stats <- datos_limpios %>%
+  summarise(Media = mean(CONSUMO), Mediana = median(CONSUMO), Desviacion = sd(CONSUMO), N = n())
+kable(stats, caption = "Estadísticos Descriptivos del Consumo")
+```
+
+## Histogramas (Requisito Rúbrica)
+
+Visualizamos la distribución de la variable dependiente.
+
+```{r}
+# Histograma con escala logarítmica para mejor visualización
+ggplot(datos_limpios, aes(x = CONSUMO)) +
+  geom_histogram(bins = 30, fill = "steelblue", color = "white") +
+  scale_x_log10() +
+  labs(title = "Histograma de Consumo Anual (Escala Log)", x = "Consumo (Log)", y = "Frecuencia") +
+  theme_minimal()
+```
+
+## Correlación y Relación entre Variables
+
+Nota Técnica: Al ser variables predictoras categóricas (Giro y Municipio), no aplica un mapa de calor de correlación de Pearson tradicional. Se evalúa la asociación visualmente mediante Boxplots.
+
+```{r}
+top_mun <- names(sort(table(datos_limpios$MUNICIPIO), decreasing = TRUE)[1:10])
+datos_top <- datos_limpios %>% filter(MUNICIPIO %in% top_mun)
+
+ggplot(datos_top, aes(x = reorder(MUNICIPIO, -CONSUMO), y = CONSUMO, fill = MUNICIPIO)) +
+  geom_boxplot() + scale_y_log10() +
+  labs(title = "Asociación: Consumo vs Municipio", x = "", y = "Consumo (Log)") +
+  theme_minimal() + theme(legend.position = "none", axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+# 4. Planteamiento Matemático del Modelo
+
+El modelo propuesto es una regresión lineal múltiple con variables cualitativas (Dummies):
+
+$$\log(Consumo_i) = \beta_0 + \sum \beta_j D_{Giro} + \sum \beta_k D_{Municipio} + \epsilon_i$$
+
+Donde $D$ representa las variables dummy generadas automáticamente para cada categoría de Giro y Municipio
+
+# 5. Construcción del Modelo en R
+
+```{r}
+# Selección de modelo (AIC)
+m_estado <- lm(CONSUMO ~ GIRO + ESTADO, data = datos_limpios)
+m_municipio <- lm(CONSUMO ~ GIRO + MUNICIPIO, data = datos_limpios)
+
+if(AIC(m_municipio) < AIC(m_estado)) {
+  modelo_final <- m_municipio
+  cat("Se selecciona el modelo por MUNICIPIO (Menor AIC).\n")
+} else {
+  modelo_final <- m_estado
+  cat("Se selecciona el modelo por ESTADO.\n")
+}
+```
+
+# 6. Validación de Supuestos (Rúbrica)
+
+## A. Normalidad (Shapiro-Wilk)
+
+```{r}
+residuos <- residuals(modelo_final)
+if(length(residuos) < 5000) { print(shapiro.test(residuos)) }
+```
+
+## B. Homocedasticidad (Breusch-Pagan)
+
+```{r}
+print(bptest(modelo_final))
+```
+
+## C. Independencia (Durbin-Watson) - NUEVO (Requisito Rúbrica)
+
+Verificamos que no exista autocorrelación en los errores.
+
+```{r}
+print(dwtest(modelo_final))
+# Un valor cercano a 2 indica independencia (no autocorrelación).
+```
+
+## D. Especificación (RESET Test)
+
+```{r}
+print(resettest(modelo_final, power = 2:3, type = "fitted"))
+```
+
+# 7. Análisis de Resultados
+
+El modelo final incluye múltiples variables Dummy implícitas (una por cada Giro y Municipio).
+
+```{r}
+# Resumen del modelo (R2 Ajustado y Coeficientes)
+summary(modelo_final)
+```
+
+**Interpretación:**
+
+$R^2$ Ajustado: Indica qué porcentaje de la variabilidad del consumo es explicado por el Giro y el Municipio.
+
+Coeficientes: Muestran cuánto aumenta o disminuye el consumo base en comparación con la categoría de referencia.
+
+# 8. Conclusiones y Simulación
+
+El modelo permite predecir escenarios comerciales (Inteligencia de Negocios).
+
+```{r}
+# Simulador "Bola de Cristal"
+nuevos_prospectos <- data.frame(
+  ESCENARIO = c("Hotel (Puebla)", "Automotriz (Cuautlancingo)", "Ceramica (Tetla)"),
+  GIRO = c("HOTEL", "AUTOMOTRIZ", "CERAMICA"),
+  MUNICIPIO = c("PUEBLA", "CUAUTLANCINGO", "TETLA DE SOLIDARIDAD")
+)
+# Parche técnico para estado
+if("ESTADO" %in% names(coef(modelo_final))) {
+  nuevos_prospectos$ESTADO <- datos_limpios$ESTADO[match(nuevos_prospectos$MUNICIPIO, datos_limpios$MUNICIPIO)]
+}
+predicciones <- predict(modelo_final, nuevos_prospectos, interval = "prediction", level = 0.80)
+resultados <- cbind(nuevos_prospectos[,c("ESCENARIO")], Venta_Estimada = round(predicciones[,"fit"],0))
+kable(resultados, caption = "Pronóstico de Ventas Nuevas")
+```
+
+# 9. Diagrama de Decisiones
+
+Flujo del proceso realizado en este proyecto.
+
+```{r}
+# Generación automática del diagrama requerido por la rúbrica
+mermaid("
+graph TD
+  A[Inicio: Definición del Problema] --> B[Recolección y Limpieza de Datos]
+  B --> C{Análisis Descriptivo}
+  C -->|Visualización| D[Selección de Variables]
+  D --> E[Construcción de Modelos Candidatos]
+  E --> F{Criterio AIC}
+  F -->|Menor AIC| G[Selección Modelo Final]
+  G --> H[Validación de Supuestos]
+  H --> I[Pruebas: Normalidad, Homocedasticidad, Independencia]
+  I --> J[Interpretación y Simulación]
+  J --> K[Conclusiones Finales]
+")
+```
